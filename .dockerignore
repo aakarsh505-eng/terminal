@@ -1,0 +1,15 @@
+# Never bake secrets or local junk into the image
+**/.env
+*.env
+backend/.env
+**/node_modules
+**/dist
+**/__pycache__
+**/*.pyc
+.git
+.gitignore
+**/.claude
+*.log
+DEPLOY.md
+README.md
+start.sh

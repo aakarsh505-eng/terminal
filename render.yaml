@@ -1,0 +1,19 @@
+# Render Blueprint — https://render.com/docs/blueprint-spec
+# Deploys TERMINAL as a single Docker web service.
+services:
+  - type: web
+    name: terminal
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health
+    autoDeploy: true            # redeploy on every git push
+    envVars:
+      # Secrets — set these in the Render dashboard (never committed to git).
+      - key: ALPACA_API_KEY
+        sync: false
+      - key: ALPACA_SECRET_KEY
+        sync: false
+      # Non-secret config:
+      - key: ALPACA_PAPER_URL
+        value: https://paper-api.alpaca.markets
