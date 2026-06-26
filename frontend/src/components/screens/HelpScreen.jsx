@@ -15,7 +15,9 @@ const CMDS = [
   ['CMDTY',       'Commodities — energy, metals, agriculture'],
   ['FX',          'Foreign exchange — G10 majors, EM, dollar index, crypto'],
   ['MACRO',       'Global macro — world indices, barometers, econ indicators'],
-  ['F1 … F15',   'Press function keys to switch screens directly'],
+  ['SEARCH',      'Security finder — search any stock, ETF, or crypto by name'],
+  ['F1 … F16',   'Press function keys to switch screens directly'],
+  ['apple<type>', 'Type a name in the command bar for live search autocomplete'],
   ['NVDA<enter>', 'Type any ticker and press Enter to change the active symbol'],
 ]
 
@@ -35,6 +37,7 @@ const SHORTCUTS = [
   ['F13', 'CMDTY — commodities'],
   ['F14', 'FX   — foreign exchange'],
   ['F15', 'MACRO — global macro'],
+  ['F16', 'SRCH — security search'],
 ]
 
 export default function HelpScreen() {

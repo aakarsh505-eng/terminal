@@ -95,6 +95,28 @@ body { background: var(--bg); color: var(--white); font-family: var(--font); fon
 .sb-price { color: var(--white); }
 .sb-pct   { font-size: 10px; }
 
+/* ── Command-bar autocomplete dropdown ──────────────────────────── */
+.cmd-dropdown {
+  position: absolute; top: 100%; left: 0; right: 0; z-index: 100;
+  background: var(--bg3); border: 1px solid var(--amber); border-top: none;
+  max-height: 320px; overflow-y: auto; box-shadow: 0 6px 16px rgba(0,0,0,0.7);
+}
+.cmd-dropdown::-webkit-scrollbar { width: 5px; }
+.cmd-dropdown::-webkit-scrollbar-thumb { background: var(--border); }
+.cmd-dropdown-head {
+  font-size: 9px; color: var(--dim); padding: 3px 8px;
+  border-bottom: 1px solid var(--border); letter-spacing: 0.5px;
+  position: sticky; top: 0; background: var(--bg3);
+}
+.cmd-sug {
+  display: flex; align-items: baseline; gap: 8px; padding: 4px 8px;
+  cursor: pointer; font-size: 12px; border-bottom: 1px solid #161616;
+}
+.cmd-sug.active { background: var(--bg4); }
+.cmd-sug-sym  { color: var(--amber); font-weight: bold; width: 64px; flex-shrink: 0; }
+.cmd-sug-name { color: var(--white); flex: 1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cmd-sug-ex   { color: var(--dim); font-size: 10px; flex-shrink: 0; }
+
 /* ── Utility colors ─────────────────────────────────────────────── */
 .amber { color: var(--amber) !important; }
 .green { color: var(--green) !important; }

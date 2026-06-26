@@ -1,12 +1,16 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useRef } from 'react'
 
 function fmt(v, d=2) {
   if (v == null) return '---'
   return Number(v).toFixed(d)
 }
 
-export default function TopBar({ command, setCommand, onSubmit, ticker, quoteData, screen, tabs, onTab, cmdRef }) {
+export default function TopBar({ command, setCommand, onSubmit, ticker, quoteData, screen, tabs, onTab, cmdRef, onSearchSelect }) {
   const [clock, setClock] = useState('')
+  const [suggestions, setSuggestions] = useState([])
+  const [showSug, setShowSug]   = useState(false)
+  const [activeIdx, setActiveIdx] = useState(-1)
+  const blurTimer = useRef(null)
 
   useEffect(() => {
     const tick = () => {
@@ -19,6 +23,40 @@ export default function TopBar({ command, setCommand, onSubmit, ticker, quoteDat
     const id = setInterval(tick, 1000)
     return () => clearInterval(id)
   }, [])
+
+  // Live autocomplete: fetch security suggestions when typing a single token
+  // (a potential ticker/company). Two-token input ("AAPL DES") is a command.
+  useEffect(() => {
+    const tokens = command.trim().split(/\s+/).filter(Boolean)
+    if (tokens.length !== 1 || tokens[0].length < 1 || /^F\d{1,2}$/.test(tokens[0])) {
+      setSuggestions([]); setShowSug(false); setActiveIdx(-1)
+      return
+    }
+    const id = setTimeout(() => {
+      fetch(`/api/search?q=${encodeURIComponent(tokens[0])}&limit=8`, { cache: 'no-store' })
+        .then(r => r.json())
+        .then(d => {
+          const res = d.results || []
+          setSuggestions(res); setShowSug(res.length > 0); setActiveIdx(-1)
+        })
+        .catch(() => {})
+    }, 150)
+    return () => clearTimeout(id)
+  }, [command])
+
+  const selectSuggestion = (s) => {
+    setShowSug(false); setActiveIdx(-1); setSuggestions([])
+    setCommand('')
+    onSearchSelect(s.symbol)
+  }
+
+  const onKeyDown = (e) => {
+    if (!showSug || !suggestions.length) return
+    if (e.key === 'ArrowDown') { e.preventDefault(); setActiveIdx(i => Math.min(i + 1, suggestions.length - 1)) }
+    else if (e.key === 'ArrowUp') { e.preventDefault(); setActiveIdx(i => Math.max(i - 1, -1)) }
+    else if (e.key === 'Escape') { setShowSug(false); setActiveIdx(-1) }
+    else if (e.key === 'Enter' && activeIdx >= 0) { e.preventDefault(); selectSuggestion(suggestions[activeIdx]) }
+  }
 
   const chgPos = quoteData && quoteData.change_pct >= 0
   const chgColor = chgPos ? 'var(--green)' : 'var(--red)'
@@ -43,19 +81,40 @@ export default function TopBar({ command, setCommand, onSubmit, ticker, quoteDat
           </div>
         </div>
 
-        {/* Command input */}
+        {/* Command input + autocomplete */}
         <div className="cmd-wrap">
           <span className="cmd-label">CMD&gt;</span>
-          <form onSubmit={onSubmit} style={{flex:1}}>
+          <form onSubmit={onSubmit} style={{flex:1, position:'relative'}} autoComplete="off">
             <input
               ref={cmdRef}
               className="cmd-input"
               value={command}
               onChange={e => setCommand(e.target.value.toUpperCase())}
-              placeholder="AAPL DES  |  NVDA DCF  |  F3"
+              onKeyDown={onKeyDown}
+              onFocus={() => { if (suggestions.length) setShowSug(true) }}
+              onBlur={() => { blurTimer.current = setTimeout(() => setShowSug(false), 150) }}
+              placeholder="Search or command — AAPL · apple · NVDA DCF · F3"
               autoComplete="off"
               spellCheck={false}
             />
+            {showSug && suggestions.length > 0 && (
+              <div className="cmd-dropdown"
+                   onMouseDown={() => { if (blurTimer.current) clearTimeout(blurTimer.current) }}>
+                <div className="cmd-dropdown-head">SECURITIES — ↑↓ to navigate, ↵ to open</div>
+                {suggestions.map((s, i) => (
+                  <div
+                    key={s.symbol}
+                    className={`cmd-sug${i === activeIdx ? ' active' : ''}`}
+                    onMouseEnter={() => setActiveIdx(i)}
+                    onClick={() => selectSuggestion(s)}
+                  >
+                    <span className="cmd-sug-sym">{s.symbol}</span>
+                    <span className="cmd-sug-name">{s.name}</span>
+                    <span className="cmd-sug-ex">{s.class === 'crypto' ? 'CRYPTO' : s.exchange}</span>
+                  </div>
+                ))}
+              </div>
+            )}
           </form>
         </div>
 

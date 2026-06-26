@@ -645,6 +645,89 @@ async def news(ticker: str):
     except Exception as e:
         return {"ticker": t, "news": [], "error": str(e)}
 
+# ── Security Search (SECF) ───────────────────────────────────────────────────
+
+ASSET_CACHE = []        # [{symbol, name, exchange, class}]
+ASSET_CACHE_TS = None
+
+# Static fallback so search still works without Alpaca keys (demo mode).
+COMMON_TICKERS = [
+    {"symbol":"AAPL","name":"Apple Inc.","exchange":"NASDAQ","class":"us_equity"},
+    {"symbol":"MSFT","name":"Microsoft Corporation","exchange":"NASDAQ","class":"us_equity"},
+    {"symbol":"GOOGL","name":"Alphabet Inc. Class A","exchange":"NASDAQ","class":"us_equity"},
+    {"symbol":"AMZN","name":"Amazon.com Inc.","exchange":"NASDAQ","class":"us_equity"},
+    {"symbol":"NVDA","name":"NVIDIA Corporation","exchange":"NASDAQ","class":"us_equity"},
+    {"symbol":"META","name":"Meta Platforms Inc.","exchange":"NASDAQ","class":"us_equity"},
+    {"symbol":"TSLA","name":"Tesla Inc.","exchange":"NASDAQ","class":"us_equity"},
+    {"symbol":"JPM","name":"JPMorgan Chase & Co.","exchange":"NYSE","class":"us_equity"},
+    {"symbol":"V","name":"Visa Inc.","exchange":"NYSE","class":"us_equity"},
+    {"symbol":"JNJ","name":"Johnson & Johnson","exchange":"NYSE","class":"us_equity"},
+    {"symbol":"WMT","name":"Walmart Inc.","exchange":"NYSE","class":"us_equity"},
+    {"symbol":"XOM","name":"Exxon Mobil Corporation","exchange":"NYSE","class":"us_equity"},
+    {"symbol":"SPY","name":"SPDR S&P 500 ETF Trust","exchange":"ARCA","class":"us_equity"},
+    {"symbol":"QQQ","name":"Invesco QQQ Trust","exchange":"NASDAQ","class":"us_equity"},
+]
+
+# Popularity prior — well-known tickers get a small rank boost so they surface
+# above obscure name-prefix matches (e.g. AAPL above "Applied …" for "appl").
+MEGA = {
+    "AAPL","MSFT","GOOGL","GOOG","AMZN","NVDA","META","TSLA","BRK.B","JPM","V","JNJ",
+    "WMT","MA","PG","HD","XOM","CVX","ABBV","KO","PEP","COST","MRK","BAC","AVGO","LLY",
+    "AMD","NFLX","DIS","CRM","ADBE","INTC","CSCO","ORCL","QCOM","TXN","NKE","PFE","TMO",
+    "SPY","QQQ","DIA","IWM","VTI","VOO","GLD","TLT","BTC","ETH","UBER","BABA","PYPL","SHOP",
+}
+
+async def load_assets(force=False):
+    """Load + cache the tradable asset universe from Alpaca (refreshed daily)."""
+    global ASSET_CACHE, ASSET_CACHE_TS
+    fresh = ASSET_CACHE_TS and (datetime.utcnow() - ASSET_CACHE_TS).total_seconds() < 86400
+    if ASSET_CACHE and fresh and not force:
+        return ASSET_CACHE
+    if not alpaca_on():
+        ASSET_CACHE = COMMON_TICKERS; ASSET_CACHE_TS = datetime.utcnow()
+        return ASSET_CACHE
+    try:
+        out = []
+        async with httpx.AsyncClient() as c:
+            for ac in ("us_equity", "crypto"):
+                r = await c.get(f"{ALPACA_PAPER}/v2/assets",
+                                params={"status": "active", "asset_class": ac},
+                                headers=ah(), timeout=20)
+                if r.status_code == 200:
+                    for a in r.json():
+                        if a.get("tradable"):
+                            out.append({"symbol": a["symbol"], "name": a.get("name", ""),
+                                        "exchange": a.get("exchange", ""),
+                                        "class": a.get("class", "")})
+        if out:
+            ASSET_CACHE = out; ASSET_CACHE_TS = datetime.utcnow()
+    except Exception:
+        if not ASSET_CACHE:
+            ASSET_CACHE = COMMON_TICKERS; ASSET_CACHE_TS = datetime.utcnow()
+    return ASSET_CACHE
+
+@app.get("/api/search")
+async def search(q: str = "", limit: int = 15):
+    query = q.strip().upper()
+    if not query:
+        return {"query": q, "results": []}
+    assets = await load_assets()
+    scored = []
+    for a in assets:
+        sym = a["symbol"].upper(); name = a["name"].upper()
+        if   sym == query:            rank = 0
+        elif sym.startswith(query):   rank = 1
+        elif name.startswith(query):  rank = 2
+        elif query in sym:            rank = 3
+        elif query in name:           rank = 4
+        else: continue
+        if sym in MEGA: rank -= 0.5      # popularity boost
+        scored.append((rank, len(sym), a))
+    # Sort by match quality, then shorter symbols, then alphabetically.
+    scored.sort(key=lambda x: (x[0], x[1], x[2]["symbol"]))
+    return {"query": q, "results": [a for _, _, a in scored[:limit]],
+            "total_assets": len(assets)}
+
 # ── Bonds / Rates (F12 BOND) ─────────────────────────────────────────────────
 
 # US Treasury yield tickers report the yield directly (e.g. 4.45 == 4.45%)

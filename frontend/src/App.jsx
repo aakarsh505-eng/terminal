@@ -17,6 +17,7 @@ import BondsScreen       from './components/screens/BondsScreen'
 import CommoditiesScreen from './components/screens/CommoditiesScreen'
 import FXScreen          from './components/screens/FXScreen'
 import MacroScreen       from './components/screens/MacroScreen'
+import SearchScreen      from './components/screens/SearchScreen'
 
 const CMD_MAP = {
   HELP:1,H:1,
@@ -34,6 +35,7 @@ const CMD_MAP = {
   CMDTY:13,COMD:13,COMM:13,COMMODITY:13,COMMODITIES:13,
   FX:14,FOREX:14,CCY:14,CURRENCY:14,
   MACRO:15,WEI:15,ECO:15,WORLD:15,GLOBAL:15,
+  SEARCH:16,SRCH:16,SECF:16,FIND:16,LOOKUP:16,
 }
 
 const FN_TABS = [
@@ -52,10 +54,11 @@ const FN_TABS = [
   {f:13, label:'CMDTY', cmd:'CMDTY'},
   {f:14, label:'FX',    cmd:'FX'},
   {f:15, label:'MACRO', cmd:'MACRO'},
+  {f:16, label:'SRCH',  cmd:'SEARCH'},
 ]
 
 // Screens that are market-wide (not tied to the selected ticker)
-const GLOBAL_SCREENS = new Set([1, 12, 13, 14, 15])
+const GLOBAL_SCREENS = new Set([1, 12, 13, 14, 15, 16])
 
 export default function App() {
   const [ticker,      setTicker]      = useState('AAPL')
@@ -87,7 +90,7 @@ export default function App() {
     const fnm = parts[0].match(/^F(\d{1,2})$/)
     if (fnm) {
       const n = parseInt(fnm[1])
-      if (n >= 1 && n <= 15) { navigate(n, null, raw); return }
+      if (n >= 1 && n <= 16) { navigate(n, null, raw); return }
     }
 
     // First word is a screen command ("DES", "DCF" …)
@@ -118,7 +121,7 @@ export default function App() {
       const m = e.key.match(/^F(\d{1,2})$/)
       if (!m) return
       const n = parseInt(m[1])
-      if (n >= 1 && n <= 15 && n !== 12) {
+      if (n >= 1 && n <= 16 && n !== 12) {
         e.preventDefault()
         navigate(n, null, `F${n}`)
       }
@@ -145,6 +148,7 @@ export default function App() {
     13: <CommoditiesScreen {...props} />,
     14: <FXScreen          {...props} />,
     15: <MacroScreen       {...props} />,
+    16: <SearchScreen      {...props} onTickerClick={(sym) => navigate(2, sym, `${sym} DES`)} />,
   }
 
   return (
@@ -155,6 +159,7 @@ export default function App() {
         screen={screen} tabs={FN_TABS}
         onTab={(f) => navigate(f, null, `F${f}`)}
         cmdRef={cmdRef}
+        onSearchSelect={(sym) => navigate(2, sym, `${sym} DES`)}
       />
       <div className="body-row">
         <Sidebar onTickerClick={(sym) => navigate(2, sym, `${sym} DES`)} />
