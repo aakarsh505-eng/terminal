@@ -1,5 +1,5 @@
 import os, math, json
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Optional
 import httpx
 import pandas as pd
@@ -26,6 +26,105 @@ if ALPACA_PAPER.endswith("/v2"):
 
 def ah():
     return {"APCA-API-KEY-ID": ALPACA_KEY, "APCA-API-SECRET-KEY": ALPACA_SECRET}
+
+# ── Alpaca market-data API (reliable from cloud IPs) ─────────────────────────
+# Used as the PRIMARY source for US stock/ETF/crypto prices; yfinance is the
+# fallback. Free Alpaca accounts use the IEX feed (override via ALPACA_DATA_FEED).
+ALPACA_DATA = os.getenv("ALPACA_DATA_URL", "https://data.alpaca.markets").rstrip("/")
+ALPACA_FEED = os.getenv("ALPACA_DATA_FEED", "iex")
+
+def alpaca_on():
+    return bool(ALPACA_KEY and ALPACA_SECRET)
+
+def _snap_to_quote(s):
+    """Normalize an Alpaca snapshot dict → {last, prev, change, change_pct, open, high, low, volume}."""
+    lt  = s.get("latestTrade")  or {}
+    db  = s.get("dailyBar")     or {}
+    pdb = s.get("prevDailyBar") or {}
+    last = lt.get("p") or db.get("c")
+    if last is None:
+        return None
+    last = float(last)
+    prev = pdb.get("c") or db.get("o") or last
+    prev = float(prev)
+    return {"last": last, "prev": prev, "change": last - prev,
+            "change_pct": (last - prev) / prev * 100 if prev else 0.0,
+            "open": float(db.get("o") or 0), "high": float(db.get("h") or 0),
+            "low": float(db.get("l") or 0), "volume": int(db.get("v") or 0)}
+
+async def alpaca_snapshots(symbols):
+    """Batch stock/ETF snapshots. Returns {sym: quote-dict}; {} if unavailable."""
+    if not alpaca_on() or not symbols:
+        return {}
+    try:
+        async with httpx.AsyncClient() as c:
+            r = await c.get(f"{ALPACA_DATA}/v2/stocks/snapshots",
+                            params={"symbols": ",".join(symbols), "feed": ALPACA_FEED},
+                            headers=ah(), timeout=10)
+            if r.status_code != 200:
+                return {}
+            data = r.json()
+        out = {}
+        for sym, s in data.items():
+            q = _snap_to_quote(s)
+            if q: out[sym] = q
+        return out
+    except Exception:
+        return {}
+
+async def alpaca_crypto_snapshots(pairs):
+    """pairs like ['BTC/USD','ETH/USD']. Returns {pair: quote-dict}."""
+    if not alpaca_on() or not pairs:
+        return {}
+    try:
+        async with httpx.AsyncClient() as c:
+            r = await c.get(f"{ALPACA_DATA}/v1beta3/crypto/us/snapshots",
+                            params={"symbols": ",".join(pairs)}, headers=ah(), timeout=10)
+            if r.status_code != 200:
+                return {}
+            data = r.json().get("snapshots", {})
+        out = {}
+        for sym, s in data.items():
+            q = _snap_to_quote(s)
+            if q: out[sym] = q
+        return out
+    except Exception:
+        return {}
+
+async def alpaca_bars(symbol, timeframe, start, limit=10000):
+    """Return list of OHLCV bars for a stock/ETF, or [] if unavailable."""
+    if not alpaca_on():
+        return []
+    try:
+        async with httpx.AsyncClient() as c:
+            r = await c.get(f"{ALPACA_DATA}/v2/stocks/bars",
+                            params={"symbols": symbol, "timeframe": timeframe,
+                                    "start": start, "feed": ALPACA_FEED,
+                                    "limit": limit, "adjustment": "split"},
+                            headers=ah(), timeout=12)
+            if r.status_code != 200:
+                return []
+            return r.json().get("bars", {}).get(symbol, []) or []
+    except Exception:
+        return []
+
+async def get_equity_quote(symbol):
+    """Last/prev/change for a single equity — Alpaca first, yfinance fallback."""
+    snaps = await alpaca_snapshots([symbol])
+    if symbol in snaps:
+        return snaps[symbol]
+    try:
+        h = yf.Ticker(symbol).history(period="5d")
+        if len(h) >= 1:
+            last = float(h["Close"].iloc[-1])
+            prev = float(h["Close"].iloc[-2]) if len(h) >= 2 else last
+            return {"last": last, "prev": prev, "change": last - prev,
+                    "change_pct": (last - prev) / prev * 100 if prev else 0.0,
+                    "open": float(h["Open"].iloc[-1]), "high": float(h["High"].iloc[-1]),
+                    "low": float(h["Low"].iloc[-1]), "volume": int(h["Volume"].iloc[-1])}
+    except Exception:
+        pass
+    return None
 
 # ── Utility helpers ──────────────────────────────────────────────────────────
 
@@ -128,79 +227,83 @@ def health(): return {"status": "ok", "ts": datetime.utcnow().isoformat()}
 
 @app.get("/api/market-monitor")
 async def market_monitor():
+    # ETFs come from Alpaca (reliable); ^VIX is an index → yfinance only.
+    etf_syms = [sym for sym, _ in MKTICKERS if not sym.startswith("^")]
+    snaps = await alpaca_snapshots(etf_syms)
     out = []
     for sym, display in MKTICKERS:
-        try:
-            h = yf.Ticker(sym).history(period="5d")
-            if len(h) >= 2:
-                last = float(h["Close"].iloc[-1])
-                prev = float(h["Close"].iloc[-2])
-                pct = (last - prev) / prev * 100
-            elif len(h) == 1:
-                last = float(h["Close"].iloc[-1]); pct = 0.0
-            else:
-                last = 0.0; pct = 0.0
-            out.append({"ticker": display, "last": round(last,2), "change_pct": round(pct,2)})
-        except:
+        q = snaps.get(sym)
+        if q is None:
+            try:
+                h = yf.Ticker(sym).history(period="5d")
+                if len(h) >= 2:
+                    last = float(h["Close"].iloc[-1]); prev = float(h["Close"].iloc[-2])
+                    q = {"last": last, "change_pct": (last - prev) / prev * 100 if prev else 0.0}
+                elif len(h) == 1:
+                    q = {"last": float(h["Close"].iloc[-1]), "change_pct": 0.0}
+            except:
+                q = None
+        if q:
+            out.append({"ticker": display, "last": round(q["last"],2), "change_pct": round(q["change_pct"],2)})
+        else:
             out.append({"ticker": display, "last": 0.0, "change_pct": 0.0})
     return out
 
 # ── Quote ────────────────────────────────────────────────────────────────────
 
+# Company names are populated lazily by the description endpoint (yfinance), so
+# the hot-path quote endpoint never needs the slow yt.info call.
+NAME_CACHE = {}
+
 @app.get("/api/quote/{ticker}")
 async def quote(ticker: str):
     t = ticker.upper().strip()
-    try:
-        yt = yf.Ticker(t)
-        h = yt.history(period="5d")
-        info = yt.info
-        if len(h) >= 2:
-            last = float(h["Close"].iloc[-1]); prev = float(h["Close"].iloc[-2])
-        elif len(h) == 1:
-            last = float(h["Close"].iloc[-1]); prev = last
-        else:
-            last = sf(info.get("currentPrice") or info.get("regularMarketPrice"))
-            prev = sf(info.get("previousClose"), last)
-        chg = last - prev; pct = chg / prev * 100 if prev else 0
-        return {"ticker": t, "name": sv(info.get("longName"), t),
-                "last": round(last,2), "prev_close": round(prev,2),
-                "change": round(chg,2), "change_pct": round(pct,2)}
-    except:
-        return {"ticker": t, "name": t, "last": 0, "prev_close": 0, "change": 0, "change_pct": 0}
+    q = await get_equity_quote(t)
+    name = NAME_CACHE.get(t, t)
+    if q:
+        return {"ticker": t, "name": name,
+                "last": round(q["last"],2), "prev_close": round(q["prev"],2),
+                "change": round(q["change"],2), "change_pct": round(q["change_pct"],2)}
+    return {"ticker": t, "name": name, "last": 0, "prev_close": 0, "change": 0, "change_pct": 0}
 
 # ── Security Description (F2 DES) ────────────────────────────────────────────
 
 @app.get("/api/description/{ticker}")
 async def description(ticker: str):
     t = ticker.upper().strip()
+    # Price comes from Alpaca first (reliable). Fundamentals come from yfinance,
+    # which may rate-limit on cloud IPs — so it is best-effort and isolated.
+    aq = await get_equity_quote(t)
+    info = {}
     try:
-        yt = yf.Ticker(t)
-        info = yt.info
-        h = yt.history(period="5d")
-        if len(h) >= 2:
-            last = float(h["Close"].iloc[-1]); prev = float(h["Close"].iloc[-2])
-        elif len(h) == 1:
-            last = float(h["Close"].iloc[-1]); prev = last
+        info = yf.Ticker(t).info or {}
+    except Exception:
+        info = {}
+    try:
+        if aq:
+            last, prev = aq["last"], aq["prev"]
+            d_open, d_high, d_low, d_vol = aq["open"], aq["high"], aq["low"], aq["volume"]
         else:
             last = sf(info.get("currentPrice") or info.get("regularMarketPrice"))
             prev = sf(info.get("previousClose"), last)
+            d_open = sf(info.get("open")); d_high = sf(info.get("dayHigh"))
+            d_low  = sf(info.get("dayLow")); d_vol = si(info.get("volume") or info.get("regularMarketVolume"))
         chg = last - prev; pct = chg / prev * 100 if prev else 0
         mc = sf(info.get("marketCap")); ev = sf(info.get("enterpriseValue"))
         debt = sf(info.get("totalDebt")); cash = sf(info.get("totalCash"))
+        name = sv(info.get("longName"), t)
+        NAME_CACHE[t] = name
         return {
             "ticker": t,
-            "name": sv(info.get("longName"), t),
+            "name": name,
             "sector": sv(info.get("sector"), "N/A"),
             "industry": sv(info.get("industry"), "N/A"),
             "exchange": sv(info.get("exchange"), "N/A"),
             "currency": sv(info.get("currency"), "USD"),
             "last": round(last,2), "prev_close": round(prev,2),
             "change": round(chg,2), "change_pct": round(pct,2),
-            "open": sf(info.get("open") or (float(h["Open"].iloc[-1]) if len(h)>0 else 0)),
-            "high": sf(info.get("dayHigh") or (float(h["High"].iloc[-1]) if len(h)>0 else 0)),
-            "low":  sf(info.get("dayLow")  or (float(h["Low"].iloc[-1])  if len(h)>0 else 0)),
-            "volume": si(info.get("volume") or info.get("regularMarketVolume") or
-                         (int(h["Volume"].iloc[-1]) if len(h)>0 else 0)),
+            "open": round(d_open,2), "high": round(d_high,2), "low": round(d_low,2),
+            "volume": d_vol,
             "avg_volume": si(info.get("averageVolume")),
             "high_52w": sf(info.get("fiftyTwoWeekHigh")),
             "low_52w":  sf(info.get("fiftyTwoWeekLow")),
@@ -230,8 +333,15 @@ async def description(ticker: str):
             "website": sv(info.get("website"), ""),
             "employees": si(info.get("fullTimeEmployees")),
             "country": sv(info.get("country"), "N/A"),
+            "price_source": "alpaca" if aq else "yfinance",
         }
     except Exception as e:
+        if aq:  # at least return the reliable Alpaca price
+            return {"ticker": t, "name": NAME_CACHE.get(t, t),
+                    "last": round(aq["last"],2), "prev_close": round(aq["prev"],2),
+                    "change": round(aq["change"],2), "change_pct": round(aq["change_pct"],2),
+                    "description": "Fundamentals temporarily unavailable.",
+                    "price_source": "alpaca", "error": str(e)}
         return {"ticker": t, "error": str(e), "name": t, "last": 0, "change_pct": 0,
                 "description": "Data unavailable."}
 
@@ -240,12 +350,24 @@ async def description(ticker: str):
 @app.get("/api/price-history/{ticker}")
 async def price_history(ticker: str, period: str = "1M"):
     t = ticker.upper().strip()
+    # Alpaca first (reliable). Map UI period → (timeframe, lookback days).
+    ap_map = {"1D": ("5Min",1), "1W": ("1Hour",8), "1M": ("1Day",35),
+              "3M": ("1Day",100), "1Y": ("1Day",370), "5Y": ("1Week",1860)}
+    if alpaca_on() and period in ap_map:
+        tf, days = ap_map[period]
+        start = (datetime.utcnow() - timedelta(days=days)).strftime("%Y-%m-%d")
+        bars = await alpaca_bars(t, tf, start)
+        if bars:
+            data = [{"date": b["t"], "open": round(b["o"],2), "high": round(b["h"],2),
+                     "low": round(b["l"],2), "close": round(b["c"],2),
+                     "volume": int(b.get("v",0))} for b in bars]
+            return {"ticker": t, "period": period, "data": data, "source": "alpaca"}
+    # yfinance fallback
     pmap = {"1D": ("1d","5m"), "1W": ("5d","1h"), "1M": ("1mo","1d"),
             "3M": ("3mo","1d"), "1Y": ("1y","1wk"), "5Y": ("5y","1mo")}
     yp, iv = pmap.get(period, ("1mo","1d"))
     try:
-        yt = yf.Ticker(t)
-        h = yt.history(period=yp, interval=iv)
+        h = yf.Ticker(t).history(period=yp, interval=iv)
         if h.empty: return {"ticker": t, "period": period, "data": []}
         data = []
         for idx, row in h.iterrows():
@@ -255,7 +377,7 @@ async def price_history(ticker: str, period: str = "1M"):
                          "low":  round(float(row["Low"]),2),
                          "close": round(float(row["Close"]),2),
                          "volume": int(row["Volume"])})
-        return {"ticker": t, "period": period, "data": data}
+        return {"ticker": t, "period": period, "data": data, "source": "yfinance"}
     except Exception as e:
         return {"ticker": t, "period": period, "data": [], "error": str(e)}
 
@@ -350,13 +472,18 @@ async def comps(ticker: str):
     t = ticker.upper().strip()
     peers = PEERS.get(t, ["MSFT","GOOGL","AAPL","AMZN"])
     syms = [t] + [p for p in peers if p != t][:4]
+    # Reliable prices for the whole peer set in one Alpaca call.
+    snaps = await alpaca_snapshots(syms)
     rows = []
     for sym in syms:
         try:
             yt = yf.Ticker(sym)
             info = yt.info
-            h = yt.history(period="5d")
-            last = float(h["Close"].iloc[-1]) if len(h) > 0 else sf(info.get("currentPrice"), 0)
+            if sym in snaps:
+                last = snaps[sym]["last"]
+            else:
+                h = yt.history(period="5d")
+                last = float(h["Close"].iloc[-1]) if len(h) > 0 else sf(info.get("currentPrice"), 0)
             rev_growth = None
             try:
                 fin = yt.financials
@@ -531,7 +658,12 @@ BOND_ETFS = [("SHY","1-3Y Treasury"),("IEF","7-10Y Treasury"),("TLT","20+Y Treas
 async def bonds():
     cv_syms = [s for s,_ in YIELD_CURVE]
     et_syms = [s for s,_ in BOND_ETFS]
-    q = batch_quotes(cv_syms + et_syms)
+    # Yield curve is indices (yfinance only); bond ETFs come from Alpaca.
+    q = batch_quotes(cv_syms)
+    etf_q = await alpaca_snapshots(et_syms)
+    missing = [s for s in et_syms if s not in etf_q]
+    if missing:
+        etf_q.update({s: v for s, v in batch_quotes(missing).items() if v})
     curve = []
     for s, label in YIELD_CURVE:
         d = q.get(s) or {}
@@ -540,7 +672,7 @@ async def bonds():
                       "change_bps": round(d.get("change",0)*100,1)})
     etfs = []
     for s, label in BOND_ETFS:
-        d = q.get(s) or {}
+        d = etf_q.get(s) or {}
         etfs.append({"symbol": s, "name": label,
                      "last": round(d.get("last",0),2),
                      "change_pct": round(d.get("change_pct",0),2)})
@@ -605,11 +737,23 @@ async def fx():
                          "change": round(d.get("change",0), dp),
                          "change_pct": round(d.get("change_pct",0),2)})
         return rows
+    # Crypto from Alpaca (reliable, 24/7); yfinance fallback if unavailable.
+    csnap = await alpaca_crypto_snapshots(["BTC/USD","ETH/USD"])
+    cmap = {"BTC-USD": csnap.get("BTC/USD"), "ETH-USD": csnap.get("ETH/USD")}
+    crypto = []
+    for s, label in FX_CRYPTO:
+        d = cmap.get(s)
+        if not d:
+            d = batch_quotes([s]).get(s) or {}
+        crypto.append({"symbol": s, "pair": label,
+                       "rate": round(d.get("last",0),2),
+                       "change": round(d.get("change",0),2),
+                       "change_pct": round(d.get("change_pct",0),2)})
     return {"dollar_index": {"last": round(dxy.get("last",0),3),
                              "change_pct": round(dxy.get("change_pct",0),2)},
             "majors": build(FX_MAJORS),
             "emerging": build(FX_EM, dp=3),
-            "crypto": build(FX_CRYPTO, dp=2),
+            "crypto": crypto,
             "ts": datetime.utcnow().isoformat()}
 
 # ── Global Macro (F15 MACRO) ─────────────────────────────────────────────────

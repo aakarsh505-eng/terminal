@@ -64,10 +64,13 @@ That single URL serves the whole app. Health check: `…/api/health`.
 
 - **Free tier cold starts.** The free service spins down after ~15 min idle; the
   next visit takes ~50s to wake. Upgrade to a paid instance to keep it warm.
-- **yfinance from cloud IPs.** Yahoo Finance rate-limits datacenter IPs, so live
-  prices/fundamentals can intermittently return empty or `429` from Render. The
-  UI falls back to seed data so it won't break, but for reliable live data move
-  price quotes to **Alpaca's data API** (you already have keys) — ask and I'll wire it.
+- **Data sourcing.** Quotes, charts, the market-monitor sidebar, comps prices,
+  bond ETFs, and crypto now come from **Alpaca's data API** (reliable from cloud
+  IPs). Only **fundamentals** (P/E, EV, financials) and the **exotic asset classes**
+  (Treasury yields, commodity futures, FX, world indices) still use yfinance,
+  which can rate-limit from datacenter IPs — those fall back to seed data so the
+  UI never breaks. Alpaca free tier uses the IEX feed; set `ALPACA_DATA_FEED=sip`
+  if you have a paid Alpaca data subscription.
 - **Key hygiene.** Your Alpaca paper keys were shared in plaintext during setup.
   They're paper-only (no real money), but if you want to be tidy you can rotate
   them in the Alpaca dashboard and update the Render env vars.
